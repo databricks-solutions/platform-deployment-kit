@@ -1418,7 +1418,7 @@ class App {
                     ${this.currentProvider !== 'gcp' ? `
                     <div class="col-12">
                       <div class="field-label-with-help">
-                        <div class="form-label fw-semibold">Catalog Creation</div>
+                        <label class="form-label fw-semibold">Catalog Creation</label>
                         ${this.renderHelpButton('catalog-creation', 'catalog creation')}
                       </div>
                       <div class="form-check form-switch">
