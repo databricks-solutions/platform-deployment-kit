@@ -22,6 +22,15 @@ const GCP_PSC_SERVICE_ATTACHMENTS = {
 
 class App {
   constructor() {
+    // Saved state is per tab (sessionStorage). Move anything an earlier
+    // version left in localStorage, and remove it again if a tab still
+    // running that version writes it back.
+    Utils.migrateLegacyStorage();
+    window.addEventListener('storage', (event) => {
+      if (event.storageArea === localStorage && Utils.STORAGE_KEYS.includes(event.key) && event.newValue !== null) {
+        Utils.purgeLegacyStorage();
+      }
+    });
     this.currentConfig = Utils.getStorage('config') || {};
     this.currentProvider = Utils.getStorage('provider') || null;
     this.currentStep = Utils.getStorage('step') || 0;
@@ -3294,10 +3303,7 @@ class App {
   }
 
   renderSummary() {
-    if (!this.currentConfig || !this.currentProvider) {
-      window.location.hash = '/select-provider';
-      return;
-    }
+    if (this.redirectWithoutConfig()) return;
     
     const config = this.currentConfig;
     const configuredSummaryNatGatewayMode = config.provider === 'azure' && config.enable_private_link
@@ -3714,6 +3720,7 @@ class App {
   }
 
   async renderDownload() {
+    if (this.redirectWithoutConfig()) return;
     const config = this.currentConfig;
     const databricksAccountId = config.databricks_account_id
       ? Utils.escapeHtml(config.databricks_account_id)
@@ -4192,13 +4199,36 @@ export DATABRICKS_CLIENT_SECRET="&lt;client-secret&gt;"`;
   }
 
   handleReset() {
-    Utils.clearStorage();
+    const cleared = Utils.clearStorage();
     this.currentConfig = {};
     this.currentProvider = null;
     this.currentStep = 0;
     Utils.updateProgress(0);
-    Utils.showFlashMessage('Session reset. Starting fresh configuration.', 'info');
+    if (cleared) {
+      Utils.showFlashMessage('Session reset. Starting fresh configuration.', 'info');
+    } else {
+      Utils.showFlashMessage('Session reset, but the browser did not allow clearing all saved values. Close this tab to finish clearing them.', 'warning');
+    }
     window.location.hash = '/select-provider';
+  }
+
+  /**
+   * Summary and Download need a submitted configuration. It is kept per tab,
+   * so a new tab (or a tab opened from a link) has none: send it back to the
+   * step it still has to complete.
+   */
+  redirectWithoutConfig() {
+    if (!this.currentProvider) {
+      Utils.showFlashMessage('No configuration in this tab yet. Configurations are kept only in the browser tab where they were entered.', 'info');
+      window.location.hash = '/select-provider';
+      return true;
+    }
+    if (!this.currentConfig || !this.currentConfig.provider) {
+      Utils.showFlashMessage('Complete the configuration form first.', 'info');
+      window.location.hash = '/configure';
+      return true;
+    }
+    return false;
   }
 
   render(content) {

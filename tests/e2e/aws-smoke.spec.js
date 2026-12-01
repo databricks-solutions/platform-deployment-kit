@@ -143,8 +143,8 @@ test.describe('AWS critical journeys', () => {
     await FormHelpers.confirmAndGenerate(page);
     await expect(page).toHaveURL(/.*#\/download/);
 
-    // Reload drops the in-memory ZIP blob but keeps the config in localStorage,
-    // so the download button must go through the regenerate path in app.js.
+    // Reload drops the in-memory ZIP blob but keeps the config (sessionStorage
+    // survives a reload), so the download button must go through the regenerate path.
     await page.reload();
     await expect(page.locator('#download-project-btn')).toBeVisible();
 
@@ -157,6 +157,57 @@ test.describe('AWS critical journeys', () => {
     expect(Object.keys(archive.files)).toEqual(expect.arrayContaining([
       'terraform.tfvars', 'README.md'
     ]));
+  });
+
+  test('keeps the configuration in the tab that entered it and out of localStorage', async ({ page }) => {
+    await FormHelpers.fillBasicConfig(page, {
+      project_prefix: 'aws-newtab',
+      region: 'us-east-1',
+      pricing_tier: 'PREMIUM'
+    });
+    await FormHelpers.fillNetworkConfig(page, {
+      create_new_vpc: true,
+      vpc_cidr: '10.96.0.0/20',
+      availability_zones: ['us-east-1a', 'us-east-1b']
+    });
+    await FormHelpers.submitConfigForm(page);
+    await FormHelpers.confirmAndGenerate(page);
+    await expect(page).toHaveURL(/.*#\/download/);
+
+    // Nothing the app saves reaches localStorage (shared and persistent).
+    const saved = await page.evaluate(() => ({
+      local: ['config', 'provider', 'step'].map(key => localStorage.getItem(key)),
+      session: JSON.parse(sessionStorage.getItem('config'))
+    }));
+    expect(saved.local).toEqual([null, null, null]);
+    expect(saved.session.project_prefix).toBe('aws-newtab');
+
+    // A new tab shares localStorage but not sessionStorage: it starts empty.
+    const newTab = await page.context().newPage();
+    await newTab.goto('/#/download');
+    await expect(newTab).toHaveURL(/.*#\/select-provider/);
+    await newTab.goto('/#/summary');
+    await expect(newTab).toHaveURL(/.*#\/select-provider/);
+    await newTab.close();
+
+    // The original tab keeps its configuration across a reload.
+    await page.reload();
+    await expect(page).toHaveURL(/.*#\/download/);
+    await expect(page.locator('#download-project-btn')).toBeVisible();
+  });
+
+  test('adopts and removes a configuration an earlier version left in localStorage', async ({ page }) => {
+    await page.evaluate(() => {
+      sessionStorage.clear();
+      localStorage.setItem('provider', JSON.stringify('aws'));
+      localStorage.setItem('step', JSON.stringify(1));
+      localStorage.setItem('config', JSON.stringify({ project_prefix: 'legacy-cfg', databricks_account_id: '11111111-2222-3333-4444-555555555555' }));
+    });
+    await page.goto('/#/configure');
+    await page.reload();
+    await expect(page.locator('[name="project_prefix"]')).toHaveValue('legacy-cfg');
+    const local = await page.evaluate(() => ['config', 'provider', 'step'].map(key => localStorage.getItem(key)));
+    expect(local).toEqual([null, null, null]);
   });
 
   test('generates a new-VPC project with a single NAT gateway on the Enterprise tier', async ({ page }) => {

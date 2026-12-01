@@ -160,11 +160,21 @@ class Utils {
   }
 
   /**
-   * Get from localStorage
+   * Read one of the app's saved values (config, provider, step).
+   *
+   * Everything the app saves lives in sessionStorage, not localStorage: it
+   * holds account IDs, network identifiers and emails, and localStorage would
+   * keep those on disk indefinitely and share them across tabs and with every
+   * other site on the same origin. sessionStorage is per tab, so each tab has
+   * its own independent configuration and a new tab starts empty.
+   *
+   * Limits of sessionStorage: another page on the same origin opened in this
+   * same tab can read it, and browsers bring it back when a closed tab is
+   * reopened or a session is restored.
    */
   static getStorage(key) {
     try {
-      const item = localStorage.getItem(key);
+      const item = sessionStorage.getItem(key);
       return item ? JSON.parse(item) : null;
     } catch {
       return null;
@@ -172,11 +182,11 @@ class Utils {
   }
 
   /**
-   * Set to localStorage
+   * Save one of the app's values for this tab (see getStorage).
    */
   static setStorage(key, value) {
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      sessionStorage.setItem(key, JSON.stringify(value));
       return true;
     } catch {
       return false;
@@ -184,15 +194,77 @@ class Utils {
   }
 
   /**
-   * Clear storage
+   * Move values that earlier versions saved in localStorage into this tab's
+   * sessionStorage and remove them from localStorage. The saved state is
+   * adopted as a whole, and only when this tab has none of its own; either
+   * way nothing is left behind in localStorage. Returns true when something
+   * was removed from localStorage.
+   */
+  static migrateLegacyStorage() {
+    const legacy = Utils.takeLegacyStorage();
+    const keys = Object.keys(legacy);
+    if (keys.length === 0) return false;
+    try {
+      const tabHasState = Utils.STORAGE_KEYS.some(key => sessionStorage.getItem(key) !== null);
+      if (!tabHasState) {
+        keys.forEach(key => sessionStorage.setItem(key, legacy[key]));
+      }
+    } catch {
+      // sessionStorage unavailable: the legacy values are dropped
+    }
+    return true;
+  }
+
+  /**
+   * Remove the app's values from localStorage without keeping them. Used when
+   * another tab that still runs an earlier version writes them back. Returns
+   * true when something was removed.
+   */
+  static purgeLegacyStorage() {
+    return Object.keys(Utils.takeLegacyStorage()).length > 0;
+  }
+
+  /**
+   * Remove the app's keys from localStorage and return the raw values found.
+   */
+  static takeLegacyStorage() {
+    const found = {};
+    Utils.STORAGE_KEYS.forEach(key => {
+      try {
+        const value = localStorage.getItem(key);
+        if (value !== null) {
+          found[key] = value;
+          localStorage.removeItem(key);
+        }
+      } catch {
+        // localStorage unavailable: nothing to take
+      }
+    });
+    return found;
+  }
+
+  /**
+   * Clear this app's saved values. Removes only the app's own keys (other
+   * sites on the same origin share the storage), including any left in
+   * localStorage by earlier versions. Each key is removed on its own so one
+   * failure does not skip the rest. Returns false when anything could not be
+   * removed.
    */
   static clearStorage() {
-    try {
-      localStorage.clear();
-      return true;
-    } catch {
-      return false;
-    }
+    let ok = true;
+    Utils.STORAGE_KEYS.forEach(key => {
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        ok = false;
+      }
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        ok = false;
+      }
+    });
+    return ok;
   }
 
   /**
@@ -238,6 +310,9 @@ class Utils {
   }
 
 }
+
+// Keys the app saves (per tab, in sessionStorage).
+Utils.STORAGE_KEYS = ['config', 'provider', 'step'];
 
 // Export for use in other modules
 if (typeof module !== 'undefined' && module.exports) {

@@ -3,8 +3,8 @@ import { createRequire } from 'module';
 
 // Note: Node 18+ exposes crypto.subtle globally — no setup needed.
 
-// Mock localStorage
-const localStorageMock = (() => {
+// Mock localStorage and sessionStorage
+const createStorageMock = () => {
   let store = {};
   return {
     getItem: vi.fn((key) => store[key] ?? null),
@@ -13,8 +13,11 @@ const localStorageMock = (() => {
     clear: vi.fn(() => { store = {}; }),
     _reset: () => { store = {}; },
   };
-})();
+};
+const localStorageMock = createStorageMock();
+const sessionStorageMock = createStorageMock();
 
+globalThis.sessionStorage = sessionStorageMock;
 globalThis.localStorage = localStorageMock;
 
 // Mock document for DOM methods
@@ -52,6 +55,7 @@ const Utils = require('../../deploy/js/utils.js');
 
 beforeEach(() => {
   localStorageMock._reset();
+  sessionStorageMock._reset();
   vi.clearAllMocks();
 });
 
@@ -147,10 +151,11 @@ describe('formatNumber', () => {
 // =============================================================================
 
 describe('getStorage / setStorage / clearStorage', () => {
-  it('setStorage serializes value as JSON', () => {
+  it('setStorage serializes value as JSON into sessionStorage only', () => {
     const result = Utils.setStorage('testKey', { foo: 'bar' });
     expect(result).toBe(true);
-    expect(localStorageMock.setItem).toHaveBeenCalledWith('testKey', JSON.stringify({ foo: 'bar' }));
+    expect(sessionStorageMock.setItem).toHaveBeenCalledWith('testKey', JSON.stringify({ foo: 'bar' }));
+    expect(localStorageMock.setItem).not.toHaveBeenCalled();
   });
 
   it('getStorage deserializes JSON value', () => {
@@ -163,12 +168,102 @@ describe('getStorage / setStorage / clearStorage', () => {
     expect(Utils.getStorage('nonexistent')).toBeNull();
   });
 
-  it('clearStorage clears all localStorage entries', () => {
-    Utils.setStorage('a', 1);
-    Utils.setStorage('b', 2);
-    const result = Utils.clearStorage();
-    expect(result).toBe(true);
-    expect(localStorageMock.clear).toHaveBeenCalled();
+  it('getStorage does not read localStorage', () => {
+    localStorageMock.setItem('config', JSON.stringify({ region: 'us-east-1' }));
+    expect(Utils.getStorage('config')).toBeNull();
+  });
+
+  it('setStorage reports failure when sessionStorage is unavailable', () => {
+    sessionStorageMock.setItem.mockImplementationOnce(() => { throw new Error('denied'); });
+    expect(Utils.setStorage('config', {})).toBe(false);
+  });
+
+  it('never writes the config, provider or step to localStorage', () => {
+    Utils.setStorage('config', { databricks_account_id: 'acct-123', region: 'us-east-1' });
+    Utils.setStorage('provider', 'aws');
+    Utils.setStorage('step', 2);
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
+  });
+
+  it('clearStorage removes only the app keys, from both stores', () => {
+    Utils.setStorage('config', { region: 'us-east-1' });
+    Utils.setStorage('provider', 'aws');
+    Utils.setStorage('step', 2);
+    localStorageMock.setItem('config', '{}');
+    localStorageMock.setItem('theme', 'dark');
+    sessionStorageMock.setItem('other-app', 'x');
+    expect(Utils.clearStorage()).toBe(true);
+    expect(localStorageMock.clear).not.toHaveBeenCalled();
+    expect(sessionStorageMock.clear).not.toHaveBeenCalled();
+    Utils.STORAGE_KEYS.forEach(key => {
+      expect(Utils.getStorage(key)).toBeNull();
+      expect(localStorageMock.getItem(key)).toBeNull();
+    });
+    expect(localStorageMock.getItem('theme')).toBe('dark');
+    expect(sessionStorageMock.getItem('other-app')).toBe('x');
+  });
+
+  it('clearStorage keeps going and reports failure when one removal throws', () => {
+    Utils.setStorage('config', { region: 'us-east-1' });
+    Utils.setStorage('step', 2);
+    localStorageMock.removeItem.mockImplementationOnce(() => { throw new Error('denied'); });
+    expect(Utils.clearStorage()).toBe(false);
+    expect(Utils.getStorage('config')).toBeNull();
+    expect(Utils.getStorage('step')).toBeNull();
+  });
+});
+
+describe('legacy localStorage migration', () => {
+  const legacyConfig = { region: 'us-east-1', databricks_account_id: 'acct-123' };
+  const seedLegacy = () => {
+    localStorageMock.setItem('config', JSON.stringify(legacyConfig));
+    localStorageMock.setItem('provider', JSON.stringify('aws'));
+    localStorageMock.setItem('step', JSON.stringify(2));
+    localStorageMock.setItem('theme', 'dark');
+  };
+
+  it('moves values saved by earlier versions into this tab', () => {
+    seedLegacy();
+    expect(Utils.migrateLegacyStorage()).toBe(true);
+    expect(Utils.getStorage('config')).toEqual(legacyConfig);
+    expect(Utils.getStorage('provider')).toBe('aws');
+    expect(Utils.getStorage('step')).toBe(2);
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
+    expect(localStorageMock.getItem('theme')).toBe('dark');
+  });
+
+  it('does not overwrite or mix into state this tab already has', () => {
+    Utils.setStorage('provider', 'azure');
+    seedLegacy();
+    expect(Utils.migrateLegacyStorage()).toBe(true);
+    expect(Utils.getStorage('provider')).toBe('azure');
+    expect(Utils.getStorage('config')).toBeNull();
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
+  });
+
+  it('does nothing when localStorage holds no app values', () => {
+    localStorageMock.setItem('theme', 'dark');
+    expect(Utils.migrateLegacyStorage()).toBe(false);
+    expect(sessionStorageMock.setItem).not.toHaveBeenCalled();
+    expect(localStorageMock.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('still removes the legacy values when sessionStorage is unavailable', () => {
+    seedLegacy();
+    sessionStorageMock.setItem.mockImplementationOnce(() => { throw new Error('denied'); });
+    expect(Utils.migrateLegacyStorage()).toBe(true);
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
+  });
+
+  it('purgeLegacyStorage removes the values without adopting them', () => {
+    seedLegacy();
+    expect(Utils.purgeLegacyStorage()).toBe(true);
+    Utils.STORAGE_KEYS.forEach(key => {
+      expect(localStorageMock.getItem(key)).toBeNull();
+      expect(Utils.getStorage(key)).toBeNull();
+    });
+    expect(localStorageMock.getItem('theme')).toBe('dark');
+    expect(Utils.purgeLegacyStorage()).toBe(false);
   });
 });
 
