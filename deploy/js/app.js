@@ -23,9 +23,11 @@ const GCP_PSC_SERVICE_ATTACHMENTS = {
 class App {
   constructor() {
     this.currentConfig = Utils.loadConfig();
-    // Sensitive values live only in the tab that entered them; in a new tab
-    // they must be re-entered before generating a project.
-    this.needsSensitiveReentry = Object.keys(this.currentConfig).length > 0 && !Utils.hasSessionConfig();
+    // A tab still running an earlier version writes the full config back to
+    // localStorage; scrub it as soon as that happens, not only on next load.
+    window.addEventListener('storage', (event) => {
+      if (event.key === 'config') Utils.scrubStoredConfig();
+    });
     this.currentProvider = Utils.getStorage('provider') || null;
     this.currentStep = Utils.getStorage('step') || 0;
     this.downloadBlob = null;
@@ -3240,8 +3242,7 @@ class App {
       }
       
       this.currentConfig = config;
-      this.needsSensitiveReentry = false;
-      Utils.saveConfig(config);
+      Utils.saveConfig(config, { complete: true });
       Utils.setStorage('step', 2);
       window.location.hash = '/summary';
     });
@@ -4198,22 +4199,27 @@ export DATABRICKS_CLIENT_SECRET="&lt;client-secret&gt;"`;
   }
 
   handleReset() {
-    Utils.clearStorage();
+    const cleared = Utils.clearStorage();
     this.currentConfig = {};
     this.currentProvider = null;
     this.currentStep = 0;
     Utils.updateProgress(0);
-    Utils.showFlashMessage('Session reset. Starting fresh configuration.', 'info');
+    if (cleared) {
+      Utils.showFlashMessage('Session reset. Starting fresh configuration.', 'info');
+    } else {
+      Utils.showFlashMessage('Session reset, but the browser did not allow clearing all saved values. Close this tab to finish clearing them.', 'warning');
+    }
     window.location.hash = '/select-provider';
   }
 
   /**
-   * Send the user back to the form when this tab lacks the sensitive values
-   * (they are kept only in the tab that entered them).
+   * Send the user back to the form when this tab lacks sensitive values the
+   * saved config holds (they are kept only in the tab that entered them).
+   * Checked against the config itself, so it cannot drift from what is there.
    */
   redirectForSensitiveReentry() {
-    if (!this.needsSensitiveReentry) return false;
-    Utils.showFlashMessage('Please re-enter your account IDs and emails. For privacy they are kept only in the browser tab where you entered them.', 'warning');
+    if (Utils.missingSensitiveKeys(this.currentConfig).length === 0) return false;
+    Utils.showFlashMessage('Some values need to be entered again: account, network and resource identifiers, emails and tags are kept only in the browser tab where you entered them.', 'warning');
     window.location.hash = '/configure';
     return true;
   }

@@ -185,66 +185,147 @@ class Utils {
 
   /**
    * Save the config. Sensitive values (SENSITIVE_CONFIG_KEYS) go to
-   * sessionStorage, which is per tab and cleared when it closes, instead of
-   * localStorage, which persists and is shared across the GitHub Pages origin.
+   * sessionStorage instead of localStorage, so they are not written to disk
+   * for good and are not visible to other tabs.
+   *
+   * Limits of sessionStorage: it is still scoped to the origin, so another
+   * page on the same origin opened in this same tab can read it, and browsers
+   * bring it back when a closed tab is reopened or a session is restored.
+   *
+   * localStorage also gets `config-meta`: a save id and the names (never the
+   * values) of the sensitive fields the config holds. The id ties the two
+   * halves together, so a tab never merges its own sensitive values into a
+   * config another tab saved; the names tell a tab which values it is missing.
+   *
+   * Pass `{ complete: true }` when `config` is the whole config (form submit).
+   * Other saves are partial updates: they never shrink the list of expected
+   * sensitive fields, and a tab that does not hold the current sensitive
+   * values only updates the non-sensitive part.
    */
-  static saveConfig(config) {
-    const safe = {};
-    const sensitive = {};
-    Object.entries(config || {}).forEach(([key, value]) => {
-      (Utils.SENSITIVE_CONFIG_KEYS.includes(key) ? sensitive : safe)[key] = value;
-    });
-    try {
-      sessionStorage.setItem('config-sensitive', JSON.stringify(sensitive));
-    } catch {
-      // sessionStorage unavailable: sensitive values stay in memory only
+  static saveConfig(config, { complete = false } = {}) {
+    const { safe, sensitive } = Utils.splitConfig(config);
+    const meta = Utils.getStorage('config-meta') || {};
+    const held = Utils.readSessionConfig();
+    const holdsCurrent = !meta.id || (held !== null && held.id === meta.id);
+    if (complete || holdsCurrent) {
+      const id = Utils.generateConfigId();
+      const present = Object.keys(sensitive).filter(key => !Utils.isBlank(sensitive[key]));
+      const sensitiveKeys = complete
+        ? present
+        : [...new Set([...(meta.sensitiveKeys || []), ...present])];
+      try {
+        sessionStorage.setItem('config-sensitive', JSON.stringify({ id, values: sensitive }));
+      } catch {
+        // sessionStorage unavailable: sensitive values stay in memory only
+      }
+      Utils.setStorage('config-meta', { id, sensitiveKeys });
     }
     return Utils.setStorage('config', safe);
   }
 
   /**
-   * Load the config, merging this tab's sensitive values back in. Re-saving
-   * scrubs sensitive values written to localStorage by earlier versions.
+   * Load the config, merging in this tab's sensitive values when they belong
+   * to the config currently in localStorage. A config written by an earlier
+   * version (sensitive values in localStorage) is adopted and scrubbed.
    */
   static loadConfig() {
-    let sensitive = {};
-    try {
-      sensitive = JSON.parse(sessionStorage.getItem('config-sensitive')) || {};
-    } catch {
-      sensitive = {};
-    }
     const stored = Utils.getStorage('config') || {};
-    const config = { ...stored, ...sensitive };
-    if (Object.keys(stored).some(key => Utils.SENSITIVE_CONFIG_KEYS.includes(key))) {
-      Utils.saveConfig(config);
+    if (Utils.hasSensitiveKeys(stored)) {
+      // Legacy write: it is the most recent full config, so it wins over
+      // anything this tab held before.
+      Utils.saveConfig(stored, { complete: true });
+      return stored;
     }
-    return config;
+    const meta = Utils.getStorage('config-meta') || {};
+    const held = Utils.readSessionConfig();
+    const sensitive = held !== null && meta.id && held.id === meta.id ? held.values : {};
+    return { ...stored, ...sensitive };
   }
 
   /**
-   * Whether this tab still holds the sensitive config values (false after the
-   * tab that entered them was closed).
+   * Names of the sensitive fields the saved config holds that are missing
+   * from `config` (for example in a new tab, or after another tab saved a
+   * different config). Empty when nothing has to be re-entered.
    */
-  static hasSessionConfig() {
+  static missingSensitiveKeys(config) {
+    const meta = Utils.getStorage('config-meta') || {};
+    return (meta.sensitiveKeys || []).filter(key => Utils.isBlank((config || {})[key]));
+  }
+
+  /**
+   * Strip sensitive values from localStorage without keeping them anywhere.
+   * Used when another tab that still runs an earlier version writes the full
+   * config back. Returns true when something was scrubbed.
+   */
+  static scrubStoredConfig() {
+    const stored = Utils.getStorage('config');
+    if (!stored || !Utils.hasSensitiveKeys(stored)) return false;
+    const { safe, sensitive } = Utils.splitConfig(stored);
+    const sensitiveKeys = Object.keys(sensitive).filter(key => !Utils.isBlank(sensitive[key]));
+    Utils.setStorage('config-meta', { id: Utils.generateConfigId(), sensitiveKeys });
+    Utils.setStorage('config', safe);
+    return true;
+  }
+
+  static splitConfig(config) {
+    const safe = {};
+    const sensitive = {};
+    Object.entries(config || {}).forEach(([key, value]) => {
+      (Utils.SENSITIVE_CONFIG_KEYS.includes(key) ? sensitive : safe)[key] = value;
+    });
+    return { safe, sensitive };
+  }
+
+  static hasSensitiveKeys(config) {
+    return Object.keys(config || {}).some(key => Utils.SENSITIVE_CONFIG_KEYS.includes(key));
+  }
+
+  static isBlank(value) {
+    return value === undefined || value === null || value === '' ||
+      (Array.isArray(value) && value.length === 0);
+  }
+
+  /**
+   * This tab's sensitive half, as { id, values }, or null when there is none.
+   */
+  static readSessionConfig() {
     try {
-      return sessionStorage.getItem('config-sensitive') !== null;
+      const held = JSON.parse(sessionStorage.getItem('config-sensitive'));
+      if (held && typeof held.id === 'string' && held.values && typeof held.values === 'object') {
+        return held;
+      }
     } catch {
-      return false;
+      // unavailable or unreadable: treated as holding nothing
     }
+    return null;
+  }
+
+  // Only has to differ between saves; it is not a secret.
+  static generateConfigId() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
   }
 
   /**
    * Clear this app's storage. Removes only the app's own keys, because
-   * localStorage is shared with every other site on the same origin.
+   * localStorage is shared with every other site on the same origin. Each
+   * store is cleared on its own so a failure in one does not skip the other.
+   * Returns false when anything could not be removed.
    */
   static clearStorage() {
+    let ok = true;
+    ['config', 'config-meta', 'provider', 'step'].forEach(key => {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        ok = false;
+      }
+    });
     try {
-      ['config', 'provider', 'step'].forEach(key => localStorage.removeItem(key));
       sessionStorage.removeItem('config-sensitive');
-      return true;
     } catch {
-      return false;
+      ok = false;
     }
+    return ok;
   }
 
   /**
@@ -292,7 +373,8 @@ class Utils {
 }
 
 // Config fields kept out of localStorage: cloud/Databricks identifiers,
-// network resource IDs, and people's emails (all clouds).
+// network and resource names/IDs, people's emails, and free-form tags
+// (all clouds).
 Utils.SENSITIVE_CONFIG_KEYS = [
   'databricks_account_id',
   'aws_account_id',
@@ -307,9 +389,16 @@ Utils.SENSITIVE_CONFIG_KEYS = [
   'existing_vpc_id',
   'existing_subnet_ids',
   'existing_subnet_ids[]',
+  'existing_subnet_name',
   'existing_security_group_id',
   'backend_rest_aws_vpce_id',
-  'backend_relay_aws_vpce_id'
+  'backend_relay_aws_vpce_id',
+  'resource_group_name',
+  'managed_resource_group_name',
+  'azure_existing_resource_group_name',
+  'azure_vnet_resource_group_name',
+  'azure_uc_storage_account_name',
+  'tags'
 ];
 
 // Export for use in other modules

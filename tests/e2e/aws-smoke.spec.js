@@ -180,7 +180,20 @@ test.describe('AWS critical journeys', () => {
     await expect(newTab).toHaveURL(/.*#\/configure/);
     await expect(newTab.locator('[name="project_prefix"]')).toHaveValue('aws-newtab');
     await expect(newTab.locator('[name="databricks_account_id"]')).toHaveValue('');
+
+    // Changing the region saves the config from this tab; that must not make
+    // the tab look like it holds the sensitive values after a reload.
+    await newTab.locator('select[name="region"]').selectOption('us-west-2');
+    await newTab.goto('/#/download');
+    await newTab.reload();
+    await expect(newTab).toHaveURL(/.*#\/configure/);
+    await expect(newTab.locator('[name="databricks_account_id"]')).toHaveValue('');
     await newTab.close();
+
+    // The original tab still holds its values and is not sent back.
+    await page.reload();
+    await expect(page).toHaveURL(/.*#\/download/);
+    await expect(page.locator('#download-project-btn')).toBeVisible();
   });
 
   test('generates a new-VPC project with a single NAT gateway on the Enterprise tier', async ({ page }) => {
