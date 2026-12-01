@@ -143,8 +143,8 @@ test.describe('AWS critical journeys', () => {
     await FormHelpers.confirmAndGenerate(page);
     await expect(page).toHaveURL(/.*#\/download/);
 
-    // Reload drops the in-memory ZIP blob but keeps the config (sensitive values
-    // in sessionStorage), so the download button must go through the regenerate path.
+    // Reload drops the in-memory ZIP blob but keeps the config (sessionStorage
+    // survives a reload), so the download button must go through the regenerate path.
     await page.reload();
     await expect(page.locator('#download-project-btn')).toBeVisible();
 
@@ -159,7 +159,7 @@ test.describe('AWS critical journeys', () => {
     ]));
   });
 
-  test('asks to re-enter sensitive values when the download page opens in a new tab', async ({ page }) => {
+  test('keeps the configuration in the tab that entered it and out of localStorage', async ({ page }) => {
     await FormHelpers.fillBasicConfig(page, {
       project_prefix: 'aws-newtab',
       region: 'us-east-1',
@@ -174,26 +174,40 @@ test.describe('AWS critical journeys', () => {
     await FormHelpers.confirmAndGenerate(page);
     await expect(page).toHaveURL(/.*#\/download/);
 
-    // A new tab shares localStorage but not sessionStorage.
+    // Nothing the app saves reaches localStorage (shared and persistent).
+    const saved = await page.evaluate(() => ({
+      local: ['config', 'provider', 'step'].map(key => localStorage.getItem(key)),
+      session: JSON.parse(sessionStorage.getItem('config'))
+    }));
+    expect(saved.local).toEqual([null, null, null]);
+    expect(saved.session.project_prefix).toBe('aws-newtab');
+
+    // A new tab shares localStorage but not sessionStorage: it starts empty.
     const newTab = await page.context().newPage();
     await newTab.goto('/#/download');
-    await expect(newTab).toHaveURL(/.*#\/configure/);
-    await expect(newTab.locator('[name="project_prefix"]')).toHaveValue('aws-newtab');
-    await expect(newTab.locator('[name="databricks_account_id"]')).toHaveValue('');
-
-    // Changing the region saves the config from this tab; that must not make
-    // the tab look like it holds the sensitive values after a reload.
-    await newTab.locator('select[name="region"]').selectOption('us-west-2');
-    await newTab.goto('/#/download');
-    await newTab.reload();
-    await expect(newTab).toHaveURL(/.*#\/configure/);
-    await expect(newTab.locator('[name="databricks_account_id"]')).toHaveValue('');
+    await expect(newTab).toHaveURL(/.*#\/select-provider/);
+    await newTab.goto('/#/summary');
+    await expect(newTab).toHaveURL(/.*#\/select-provider/);
     await newTab.close();
 
-    // The original tab still holds its values and is not sent back.
+    // The original tab keeps its configuration across a reload.
     await page.reload();
     await expect(page).toHaveURL(/.*#\/download/);
     await expect(page.locator('#download-project-btn')).toBeVisible();
+  });
+
+  test('adopts and removes a configuration an earlier version left in localStorage', async ({ page }) => {
+    await page.evaluate(() => {
+      sessionStorage.clear();
+      localStorage.setItem('provider', JSON.stringify('aws'));
+      localStorage.setItem('step', JSON.stringify(1));
+      localStorage.setItem('config', JSON.stringify({ project_prefix: 'legacy-cfg', databricks_account_id: '11111111-2222-3333-4444-555555555555' }));
+    });
+    await page.goto('/#/configure');
+    await page.reload();
+    await expect(page.locator('[name="project_prefix"]')).toHaveValue('legacy-cfg');
+    const local = await page.evaluate(() => ['config', 'provider', 'step'].map(key => localStorage.getItem(key)));
+    expect(local).toEqual([null, null, null]);
   });
 
   test('generates a new-VPC project with a single NAT gateway on the Enterprise tier', async ({ page }) => {

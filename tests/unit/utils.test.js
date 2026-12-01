@@ -17,8 +17,8 @@ const createStorageMock = () => {
 const localStorageMock = createStorageMock();
 const sessionStorageMock = createStorageMock();
 
-globalThis.localStorage = localStorageMock;
 globalThis.sessionStorage = sessionStorageMock;
+globalThis.localStorage = localStorageMock;
 
 // Mock document for DOM methods
 globalThis.document = {
@@ -151,10 +151,11 @@ describe('formatNumber', () => {
 // =============================================================================
 
 describe('getStorage / setStorage / clearStorage', () => {
-  it('setStorage serializes value as JSON', () => {
+  it('setStorage serializes value as JSON into sessionStorage only', () => {
     const result = Utils.setStorage('testKey', { foo: 'bar' });
     expect(result).toBe(true);
-    expect(localStorageMock.setItem).toHaveBeenCalledWith('testKey', JSON.stringify({ foo: 'bar' }));
+    expect(sessionStorageMock.setItem).toHaveBeenCalledWith('testKey', JSON.stringify({ foo: 'bar' }));
+    expect(localStorageMock.setItem).not.toHaveBeenCalled();
   });
 
   it('getStorage deserializes JSON value', () => {
@@ -167,188 +168,102 @@ describe('getStorage / setStorage / clearStorage', () => {
     expect(Utils.getStorage('nonexistent')).toBeNull();
   });
 
-  it('clearStorage removes only the app keys', () => {
+  it('getStorage does not read localStorage', () => {
+    localStorageMock.setItem('config', JSON.stringify({ region: 'us-east-1' }));
+    expect(Utils.getStorage('config')).toBeNull();
+  });
+
+  it('setStorage reports failure when sessionStorage is unavailable', () => {
+    sessionStorageMock.setItem.mockImplementationOnce(() => { throw new Error('denied'); });
+    expect(Utils.setStorage('config', {})).toBe(false);
+  });
+
+  it('never writes the config, provider or step to localStorage', () => {
+    Utils.setStorage('config', { databricks_account_id: 'acct-123', region: 'us-east-1' });
+    Utils.setStorage('provider', 'aws');
+    Utils.setStorage('step', 2);
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
+  });
+
+  it('clearStorage removes only the app keys, from both stores', () => {
+    Utils.setStorage('config', { region: 'us-east-1' });
+    Utils.setStorage('provider', 'aws');
+    Utils.setStorage('step', 2);
+    localStorageMock.setItem('config', '{}');
+    localStorageMock.setItem('theme', 'dark');
+    sessionStorageMock.setItem('other-app', 'x');
+    expect(Utils.clearStorage()).toBe(true);
+    expect(localStorageMock.clear).not.toHaveBeenCalled();
+    expect(sessionStorageMock.clear).not.toHaveBeenCalled();
+    Utils.STORAGE_KEYS.forEach(key => {
+      expect(Utils.getStorage(key)).toBeNull();
+      expect(localStorageMock.getItem(key)).toBeNull();
+    });
+    expect(localStorageMock.getItem('theme')).toBe('dark');
+    expect(sessionStorageMock.getItem('other-app')).toBe('x');
+  });
+
+  it('clearStorage keeps going and reports failure when one removal throws', () => {
     Utils.setStorage('config', { region: 'us-east-1' });
     Utils.setStorage('step', 2);
-    Utils.setStorage('theme', 'dark');
-    sessionStorageMock.setItem('config-sensitive', '{}');
-    const result = Utils.clearStorage();
-    expect(result).toBe(true);
-    expect(localStorageMock.clear).not.toHaveBeenCalled();
-    expect(Utils.getStorage('config')).toBeNull();
-    expect(Utils.getStorage('step')).toBeNull();
-    expect(Utils.getStorage('theme')).toBe('dark');
-    expect(sessionStorageMock.getItem('config-sensitive')).toBeNull();
-  });
-
-  it('clearStorage removes the config metadata', () => {
-    Utils.saveConfig({ region: 'us-east-1', databricks_account_id: 'acct-123' }, { complete: true });
-    expect(Utils.clearStorage()).toBe(true);
-    expect(Utils.getStorage('config-meta')).toBeNull();
-    expect(Utils.missingSensitiveKeys({})).toEqual([]);
-  });
-
-  it('clearStorage still clears sessionStorage when localStorage fails', () => {
-    sessionStorageMock.setItem('config-sensitive', '{}');
     localStorageMock.removeItem.mockImplementationOnce(() => { throw new Error('denied'); });
     expect(Utils.clearStorage()).toBe(false);
-    expect(sessionStorageMock.getItem('config-sensitive')).toBeNull();
+    expect(Utils.getStorage('config')).toBeNull();
+    expect(Utils.getStorage('step')).toBeNull();
   });
 });
 
-describe('saveConfig / loadConfig', () => {
-  const config = {
-    project_prefix: 'demo',
-    region: 'us-east-1',
-    databricks_account_id: 'acct-123',
-    workspace_admin_email: 'admin@example.com',
-    existing_subnet_ids: ['subnet-1', 'subnet-2']
+describe('legacy localStorage migration', () => {
+  const legacyConfig = { region: 'us-east-1', databricks_account_id: 'acct-123' };
+  const seedLegacy = () => {
+    localStorageMock.setItem('config', JSON.stringify(legacyConfig));
+    localStorageMock.setItem('provider', JSON.stringify('aws'));
+    localStorageMock.setItem('step', JSON.stringify(2));
+    localStorageMock.setItem('theme', 'dark');
   };
 
-  it('keeps sensitive keys out of localStorage', () => {
-    Utils.saveConfig(config);
-    const stored = Utils.getStorage('config');
-    expect(stored).toEqual({ project_prefix: 'demo', region: 'us-east-1' });
-    Utils.SENSITIVE_CONFIG_KEYS.forEach(key => expect(stored).not.toHaveProperty(key));
+  it('moves values saved by earlier versions into this tab', () => {
+    seedLegacy();
+    expect(Utils.migrateLegacyStorage()).toBe(true);
+    expect(Utils.getStorage('config')).toEqual(legacyConfig);
+    expect(Utils.getStorage('provider')).toBe('aws');
+    expect(Utils.getStorage('step')).toBe(2);
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
+    expect(localStorageMock.getItem('theme')).toBe('dark');
   });
 
-  it('restores the full config within the same session', () => {
-    Utils.saveConfig(config);
-    expect(Utils.loadConfig()).toEqual(config);
-  });
-
-  it('persists only non-sensitive keys once the session ends', () => {
-    Utils.saveConfig(config);
-    sessionStorageMock._reset();
-    expect(Utils.loadConfig()).toEqual({ project_prefix: 'demo', region: 'us-east-1' });
-  });
-
-  it('scrubs sensitive keys saved by earlier versions', () => {
-    Utils.setStorage('config', config);
-    expect(Utils.loadConfig()).toEqual(config);
-    expect(Utils.getStorage('config')).toEqual({ project_prefix: 'demo', region: 'us-east-1' });
-  });
-
-  it('returns an empty config when nothing is saved', () => {
-    expect(Utils.loadConfig()).toEqual({});
+  it('does not overwrite or mix into state this tab already has', () => {
+    Utils.setStorage('provider', 'azure');
+    seedLegacy();
+    expect(Utils.migrateLegacyStorage()).toBe(true);
+    expect(Utils.getStorage('provider')).toBe('azure');
     expect(Utils.getStorage('config')).toBeNull();
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
   });
 
-  it('keeps the raw existing_subnet_ids[] form key out of localStorage', () => {
-    Utils.saveConfig({ region: 'us-east-1', 'existing_subnet_ids[]': 'subnet-2' });
-    expect(Utils.getStorage('config')).toEqual({ region: 'us-east-1' });
+  it('does nothing when localStorage holds no app values', () => {
+    localStorageMock.setItem('theme', 'dark');
+    expect(Utils.migrateLegacyStorage()).toBe(false);
+    expect(sessionStorageMock.setItem).not.toHaveBeenCalled();
+    expect(localStorageMock.removeItem).not.toHaveBeenCalled();
   });
 
-  it('does not rewrite storage on load when nothing needs scrubbing', () => {
-    Utils.saveConfig(config);
-    vi.clearAllMocks();
-    Utils.loadConfig();
-    expect(localStorageMock.setItem).not.toHaveBeenCalled();
-  });
-
-  it('stores only the names of the sensitive fields in localStorage', () => {
-    Utils.saveConfig(config, { complete: true });
-    const meta = Utils.getStorage('config-meta');
-    expect(meta.sensitiveKeys.sort()).toEqual(
-      ['databricks_account_id', 'existing_subnet_ids', 'workspace_admin_email']
-    );
-    expect(JSON.stringify(meta)).not.toContain('acct-123');
-    expect(JSON.stringify(meta)).not.toContain('admin@example.com');
-  });
-
-  it('keeps resource names and tags out of localStorage', () => {
-    Utils.saveConfig({
-      region: 'eastus',
-      resource_group_name: 'rg-main',
-      managed_resource_group_name: 'rg-managed',
-      azure_existing_resource_group_name: 'rg-existing',
-      azure_vnet_resource_group_name: 'rg-vnet',
-      azure_uc_storage_account_name: 'ucstorage',
-      existing_subnet_name: 'subnet-a',
-      tags: '{"owner":"someone@example.com"}'
-    }, { complete: true });
-    expect(Utils.getStorage('config')).toEqual({ region: 'eastus' });
-  });
-
-  it('reports the sensitive fields a new tab is missing', () => {
-    Utils.saveConfig(config, { complete: true });
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig())).toEqual([]);
-    sessionStorageMock._reset(); // new tab
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig()).sort()).toEqual(
-      ['databricks_account_id', 'existing_subnet_ids', 'workspace_admin_email']
-    );
-  });
-
-  it('reports nothing missing when the config never held sensitive values', () => {
-    Utils.saveConfig({ region: 'us-east-1', availability_zones: [] });
-    sessionStorageMock._reset(); // new tab
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig())).toEqual([]);
-  });
-
-  it('still asks for re-entry after a partial save in a tab without the sensitive values', () => {
-    Utils.saveConfig(config, { complete: true });
-    sessionStorageMock._reset(); // new tab
-    const loaded = Utils.loadConfig();
-    Utils.saveConfig({ ...loaded, region: 'us-west-2' }); // region change
-    expect(sessionStorageMock.getItem('config-sensitive')).toBeNull();
-    const reloaded = Utils.loadConfig();
-    expect(reloaded.region).toBe('us-west-2');
-    expect(Utils.missingSensitiveKeys(reloaded)).toHaveLength(3);
-  });
-
-  it('keeps the sensitive values across a partial save in the tab that holds them', () => {
-    Utils.saveConfig(config, { complete: true });
-    Utils.saveConfig({ ...Utils.loadConfig(), region: 'us-west-2' });
-    expect(Utils.loadConfig()).toEqual({ ...config, region: 'us-west-2' });
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig())).toEqual([]);
-  });
-
-  it('does not merge this tab\'s sensitive values into a config saved by another tab', () => {
-    Utils.saveConfig(config, { complete: true }); // tab A
-    const tabASession = sessionStorageMock.getItem('config-sensitive');
-
-    sessionStorageMock._reset(); // tab B
-    Utils.clearStorage();
-    Utils.saveConfig({ region: 'eastus', azure_subscription_id: 'sub-9' }, { complete: true });
-
-    sessionStorageMock._reset(); // back in tab A, reloaded
-    sessionStorageMock.setItem('config-sensitive', tabASession);
-    const loaded = Utils.loadConfig();
-    expect(loaded).toEqual({ region: 'eastus' });
-    expect(Utils.missingSensitiveKeys(loaded)).toEqual(['azure_subscription_id']);
-  });
-
-  it('a complete save drops sensitive fields that are no longer set', () => {
-    Utils.saveConfig(config, { complete: true });
-    Utils.saveConfig({ ...config, existing_subnet_ids: [], workspace_admin_email: '' }, { complete: true });
-    expect(Utils.getStorage('config-meta').sensitiveKeys).toEqual(['databricks_account_id']);
-  });
-
-  it('ignores an empty or malformed session entry', () => {
-    Utils.saveConfig(config, { complete: true });
-    sessionStorageMock.setItem('config-sensitive', '{}');
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig())).toHaveLength(3);
-    sessionStorageMock.setItem('config-sensitive', 'not json');
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig())).toHaveLength(3);
-  });
-
-  it('keeps the values in memory when sessionStorage is unavailable', () => {
+  it('still removes the legacy values when sessionStorage is unavailable', () => {
+    seedLegacy();
     sessionStorageMock.setItem.mockImplementationOnce(() => { throw new Error('denied'); });
-    Utils.saveConfig(config, { complete: true });
-    expect(Utils.getStorage('config')).toEqual({ project_prefix: 'demo', region: 'us-east-1' });
-    expect(Utils.missingSensitiveKeys(config)).toEqual([]);
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig())).toHaveLength(3);
+    expect(Utils.migrateLegacyStorage()).toBe(true);
+    Utils.STORAGE_KEYS.forEach(key => expect(localStorageMock.getItem(key)).toBeNull());
   });
 
-  it('scrubStoredConfig strips a config written back by an earlier version', () => {
-    Utils.saveConfig(config, { complete: true });
-    const session = sessionStorageMock.getItem('config-sensitive');
-    Utils.setStorage('config', { ...config, databricks_account_id: 'acct-old-tab' });
-    expect(Utils.scrubStoredConfig()).toBe(true);
-    expect(Utils.getStorage('config')).toEqual({ project_prefix: 'demo', region: 'us-east-1' });
-    expect(sessionStorageMock.getItem('config-sensitive')).toBe(session);
-    expect(Utils.missingSensitiveKeys(Utils.loadConfig())).toHaveLength(3);
-    expect(Utils.scrubStoredConfig()).toBe(false);
+  it('purgeLegacyStorage removes the values without adopting them', () => {
+    seedLegacy();
+    expect(Utils.purgeLegacyStorage()).toBe(true);
+    Utils.STORAGE_KEYS.forEach(key => {
+      expect(localStorageMock.getItem(key)).toBeNull();
+      expect(Utils.getStorage(key)).toBeNull();
+    });
+    expect(localStorageMock.getItem('theme')).toBe('dark');
+    expect(Utils.purgeLegacyStorage()).toBe(false);
   });
 });
 

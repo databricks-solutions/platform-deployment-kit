@@ -22,12 +22,16 @@ const GCP_PSC_SERVICE_ATTACHMENTS = {
 
 class App {
   constructor() {
-    this.currentConfig = Utils.loadConfig();
-    // A tab still running an earlier version writes the full config back to
-    // localStorage; scrub it as soon as that happens, not only on next load.
+    // Saved state is per tab (sessionStorage). Move anything an earlier
+    // version left in localStorage, and remove it again if a tab still
+    // running that version writes it back.
+    Utils.migrateLegacyStorage();
     window.addEventListener('storage', (event) => {
-      if (event.key === 'config') Utils.scrubStoredConfig();
+      if (event.storageArea === localStorage && Utils.STORAGE_KEYS.includes(event.key) && event.newValue !== null) {
+        Utils.purgeLegacyStorage();
+      }
     });
+    this.currentConfig = Utils.getStorage('config') || {};
     this.currentProvider = Utils.getStorage('provider') || null;
     this.currentStep = Utils.getStorage('step') || 0;
     this.downloadBlob = null;
@@ -2571,7 +2575,7 @@ class App {
             if (appInstance.currentConfig) {
               appInstance.currentConfig.availability_zones = [];
               appInstance.currentConfig.region = newRegion; // Update region in config
-              Utils.saveConfig(appInstance.currentConfig); // Persist the change
+              Utils.setStorage('config', appInstance.currentConfig); // Persist the change
             }
             
             // Update availability zone options with forceRecreate = true
@@ -3242,7 +3246,7 @@ class App {
       }
       
       this.currentConfig = config;
-      Utils.saveConfig(config, { complete: true });
+      Utils.setStorage('config', config);
       Utils.setStorage('step', 2);
       window.location.hash = '/summary';
     });
@@ -3299,11 +3303,7 @@ class App {
   }
 
   renderSummary() {
-    if (!this.currentConfig || !this.currentProvider) {
-      window.location.hash = '/select-provider';
-      return;
-    }
-    if (this.redirectForSensitiveReentry()) return;
+    if (this.redirectWithoutConfig()) return;
     
     const config = this.currentConfig;
     const configuredSummaryNatGatewayMode = config.provider === 'azure' && config.enable_private_link
@@ -3686,7 +3686,7 @@ class App {
       // download-page regeneration path (after a reload) respects it too.
       const includeDocs = document.getElementById('include_docs');
       this.currentConfig.include_docs = includeDocs ? includeDocs.checked : true;
-      Utils.saveConfig(this.currentConfig);
+      Utils.setStorage('config', this.currentConfig);
 
       // Update loading message
       const loadingMessage = document.getElementById('loading-message');
@@ -3720,7 +3720,7 @@ class App {
   }
 
   async renderDownload() {
-    if (this.redirectForSensitiveReentry()) return;
+    if (this.redirectWithoutConfig()) return;
     const config = this.currentConfig;
     const databricksAccountId = config.databricks_account_id
       ? Utils.escapeHtml(config.databricks_account_id)
@@ -4213,15 +4213,22 @@ export DATABRICKS_CLIENT_SECRET="&lt;client-secret&gt;"`;
   }
 
   /**
-   * Send the user back to the form when this tab lacks sensitive values the
-   * saved config holds (they are kept only in the tab that entered them).
-   * Checked against the config itself, so it cannot drift from what is there.
+   * Summary and Download need a submitted configuration. It is kept per tab,
+   * so a new tab (or a tab opened from a link) has none: send it back to the
+   * step it still has to complete.
    */
-  redirectForSensitiveReentry() {
-    if (Utils.missingSensitiveKeys(this.currentConfig).length === 0) return false;
-    Utils.showFlashMessage('Some values need to be entered again: account, network and resource identifiers, emails and tags are kept only in the browser tab where you entered them.', 'warning');
-    window.location.hash = '/configure';
-    return true;
+  redirectWithoutConfig() {
+    if (!this.currentProvider) {
+      Utils.showFlashMessage('No configuration in this tab yet. Configurations are kept only in the browser tab where they were entered.', 'info');
+      window.location.hash = '/select-provider';
+      return true;
+    }
+    if (!this.currentConfig || !this.currentConfig.provider) {
+      Utils.showFlashMessage('Complete the configuration form first.', 'info');
+      window.location.hash = '/configure';
+      return true;
+    }
+    return false;
   }
 
   render(content) {
