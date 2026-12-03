@@ -81,7 +81,7 @@ class HelpContent {
         ],
         considerations: [
           'The existing metastore must be in the same region as the workspace.',
-          'The Azure Back-end Private Link source can assign an existing metastore; it does not create catalogs or storage objects.'
+          'The Azure Back-end Private Link source can create a new metastore or assign an existing one. When catalog creation is enabled, it also creates the catalog and its storage (see Catalog creation).'
         ],
         links: [
           { label: 'Create a Unity Catalog metastore on Azure', url: 'https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/create-metastore' }

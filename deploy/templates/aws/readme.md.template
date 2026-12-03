@@ -47,7 +47,7 @@ Do not commit these values.
 
 ## Metastore
 
-This deployment requires a Unity Catalog metastore assignment for the workspace. It creates or attaches the selected metastore. Optional catalog and cluster creation are disabled.
+This deployment requires a Unity Catalog metastore assignment for the workspace. It creates or attaches the selected metastore. {{#if create_catalog}}It also creates the `{{aws_catalog_name}}` catalog, its storage credential and external location, and the S3 bucket and IAM role that back them.{{else}}Catalog creation is disabled.{{/if}} {{#if new_cluster}}A test cluster is also created.{{else}}Test cluster creation is disabled.{{/if}}
 
 {{#if enable_private_link}}
 ## Back-end PrivateLink Networking
