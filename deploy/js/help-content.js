@@ -2,6 +2,18 @@
  * Provider-aware contextual help for complex configuration choices.
  * Content is static and rendered as text by App to avoid injecting HTML.
  */
+
+// Provider-independent parts of the catalog-creation topic, shared by AWS and Azure.
+const CATALOG_CREATION_SHARED = Object.freeze({
+  title: 'Catalog creation',
+  whenToUse: Object.freeze([
+    'Enable this option to deliver the workspace with a catalog that is ready for data immediately after deployment.',
+    'Disable this option when catalogs and their storage are managed outside this deployment, for example by a central governance team.'
+  ])
+});
+const CATALOG_CREATION_METASTORE_PRIVILEGES =
+  'The deploying identity requires CREATE CATALOG, CREATE STORAGE CREDENTIAL, and CREATE EXTERNAL LOCATION on the metastore.';
+
 class HelpContent {
   static topics = {
     'pricing-tier': {
@@ -69,10 +81,41 @@ class HelpContent {
         ],
         considerations: [
           'The existing metastore must be in the same region as the workspace.',
-          'The Azure Back-end Private Link source can assign an existing metastore; it does not create catalogs or storage objects.'
+          'The Azure Back-end Private Link source can create a new metastore or assign an existing one. When catalog creation is enabled, it also creates the catalog and its storage (see Catalog creation).'
         ],
         links: [
           { label: 'Create a Unity Catalog metastore on Azure', url: 'https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/create-metastore' }
+        ]
+      }
+    },
+    'catalog-creation': {
+      aws: {
+        ...CATALOG_CREATION_SHARED,
+        overview: 'This option creates a Unity Catalog catalog, storage credential, and external location with the names entered below. Terraform also creates the S3 bucket and IAM role that back them.',
+        considerations: [
+          'The S3 bucket and IAM role do not need to exist in advance; Terraform creates them and names the bucket from the project prefix.',
+          CATALOG_CREATION_METASTORE_PRIVILEGES,
+          'The AWS credentials require permission to create the IAM role and policy, attach the policy to the role, and create and configure the S3 bucket.'
+        ],
+        links: [
+          { label: 'Create catalogs', url: 'https://docs.databricks.com/aws/en/catalogs/create-catalog' },
+          { label: 'Specify a managed storage location in Unity Catalog', url: 'https://docs.databricks.com/aws/en/connect/unity-catalog/cloud-storage/managed-storage' },
+          { label: 'Create a storage credential and external location for S3', url: 'https://docs.databricks.com/aws/en/connect/unity-catalog/cloud-storage/s3/s3-external-location-manual' }
+        ]
+      },
+      azure: {
+        ...CATALOG_CREATION_SHARED,
+        overview: 'This option creates a Unity Catalog catalog, storage credential, and external location with the names entered below. Terraform also creates the storage account, container, and Databricks access connector that back them.',
+        considerations: [
+          'The storage account and container do not need to be created in advance; Terraform provisions them as part of the deployment, with hierarchical namespace enabled.',
+          'The storage account name must be globally unique and contain 3-24 lowercase letters and numbers.',
+          CATALOG_CREATION_METASTORE_PRIVILEGES,
+          'Terraform grants the access connector a role on the new storage account, so the Azure identity requires Contributor at subscription scope plus permission to create role assignments, for example Owner or Role Based Access Control Administrator.'
+        ],
+        links: [
+          { label: 'Create catalogs', url: 'https://learn.microsoft.com/en-us/azure/databricks/catalogs/create-catalog' },
+          { label: 'Specify a managed storage location in Unity Catalog', url: 'https://learn.microsoft.com/en-us/azure/databricks/connect/unity-catalog/cloud-storage/managed-storage' },
+          { label: 'Connect to an ADLS Gen2 external location', url: 'https://learn.microsoft.com/en-us/azure/databricks/connect/unity-catalog/cloud-storage/external-locations-adls' }
         ]
       }
     },
